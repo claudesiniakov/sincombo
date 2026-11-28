@@ -219,6 +219,44 @@ final class SubscriptionTests: XCTestCase {
         XCTAssertEqual(limits[0].caption, "бонусы 7,00")
     }
 
+    func testKimiBalance() throws {
+        let json = #"""
+        {"code":0,"data":{"available_balance":49.58894,"voucher_balance":46.58893,"cash_balance":3.00001},"scode":"0x0","status":true}
+        """#
+        let limits = try XCTUnwrap(UsageParsers.kimiBalance(Data(json.utf8), currency: "USD"))
+        XCTAssertEqual(limits.count, 1)
+        XCTAssertEqual(limits[0].title, "Баланс")
+        XCTAssertEqual(limits[0].value, "49,59 USD")
+        XCTAssertEqual(limits[0].caption, "оплачено 3,00 · бонусы 46,59")
+        XCTAssertNil(UsageParsers.kimiBalance(Data("{}".utf8), currency: "USD"))
+    }
+
+    func testKimiDebtAndEmptyBalance() throws {
+        let debt = #"{"code":0,"data":{"available_balance":10,"voucher_balance":10,"cash_balance":-5},"status":true}"#
+        let limits = try XCTUnwrap(UsageParsers.kimiBalance(Data(debt.utf8), currency: "USD"))
+        XCTAssertEqual(limits[0].caption, "долг 5,00 · бонусы 10,00")
+
+        let empty = #"{"code":0,"data":{"available_balance":-1.5,"voucher_balance":0,"cash_balance":-1.5},"status":true}"#
+        let drained = try XCTUnwrap(UsageParsers.kimiBalance(Data(empty.utf8), currency: "CNY"))
+        XCTAssertEqual(drained.map(\.title), ["Баланс", "Состояние"])
+        XCTAssertEqual(drained[0].value, "-1,50 CNY")
+        XCTAssertTrue(drained[1].warning)
+    }
+
+    func testOpenRouterCredits() throws {
+        let json = #"{"data":{"total_credits":100.5,"total_usage":25.75}}"#
+        let limits = try XCTUnwrap(UsageParsers.openRouterCredits(Data(json.utf8)))
+        XCTAssertEqual(limits[0].title, "Израсходовано")
+        XCTAssertEqual(limits[0].fraction ?? 0, 0.2562, accuracy: 0.001)
+        XCTAssertEqual(limits[0].caption, "осталось 74,75 $ из 100,50 $")
+        XCTAssertNil(UsageParsers.openRouterCredits(Data("{}".utf8)))
+
+        let zero = #"{"data":{"total_credits":0,"total_usage":0}}"#
+        let empty = try XCTUnwrap(UsageParsers.openRouterCredits(Data(zero.utf8)))
+        XCTAssertNil(empty[0].fraction)
+        XCTAssertEqual(empty[0].value, "0,00 $")
+    }
+
     func testDeepSeekUnavailable() throws {
         let json = #"{"is_available":false,"balance_infos":[{"currency":"CNY","total_balance":"0.00","granted_balance":"0.00","topped_up_balance":"0.00"}]}"#
         let limits = try XCTUnwrap(UsageParsers.deepSeekBalance(Data(json.utf8)))

@@ -307,6 +307,8 @@ struct AddSubscriptionView: View {
         case .anthropicAPI: return "Anthropic API"
         case .openAIAPI: return "OpenAI API"
         case .deepSeek: return "DeepSeek"
+        case .kimi: return "Kimi"
+        case .openRouter: return "OpenRouter"
         }
     }
 
@@ -334,6 +336,14 @@ struct AddSubscriptionView: View {
                 }
                 if kind == .deepSeek {
                     Text("DeepSeek отдаёт остаток на счёте, а не расход за месяц: карточка покажет баланс и его состав.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if kind == .kimi {
+                    Text("Kimi: ключи platform.kimi.ai и platform.kimi.com независимы. Приложение проверит обе платформы и покажет остаток в валюте той, что ответила.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if kind == .openRouter {
+                    Text("OpenRouter: нужен management key из настроек аккаунта, обычный ключ для запросов не подойдёт.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if kind == .claudeCode {

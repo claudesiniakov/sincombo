@@ -56,6 +56,8 @@ enum Keychain {
 
 struct UsageFailure: Error {
     let text: String
+    /// Код HTTP, если ошибку вернул сервис: по нему решается, пробовать ли другой адрес.
+    var code: Int? = nil
 }
 
 /// Запросы лимитов к сервисам. Идут только на серверы самих сервисов.
@@ -77,9 +79,9 @@ enum UsageFetcher {
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         switch code {
         case 200: return data
-        case 401, 403: throw UsageFailure(text: "сервис отклонил ключ или вход (код \(code))")
-        case 429: throw UsageFailure(text: "слишком частые запросы, повторите позже")
-        default: throw UsageFailure(text: "сервис ответил кодом \(code)")
+        case 401, 403: throw UsageFailure(text: "сервис отклонил ключ или вход (код \(code))", code: code)
+        case 429: throw UsageFailure(text: "слишком частые запросы, повторите позже", code: code)
+        default: throw UsageFailure(text: "сервис ответил кодом \(code)", code: code)
         }
     }
 
@@ -153,6 +155,51 @@ enum UsageFetcher {
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         let data = try await load(request)
         guard let limits = UsageParsers.deepSeekBalance(data) else {
+            throw UsageFailure(text: "сервис ответил в неизвестном формате")
+        }
+        return limits
+    }
+
+    /// Баланс Kimi: ключи platform.kimi.ai и platform.kimi.com независимы, поэтому проверяем
+    /// обе платформы и берём валюту той, что ответила.
+    static func kimi(key: String) async throws -> [UsageLimit] {
+        let hosts: [(base: String, currency: String)] = [
+            ("https://api.moonshot.ai", "USD"),
+            ("https://api.moonshot.cn", "CNY"),
+        ]
+        var lastFailure: UsageFailure?
+        var authFailures = 0
+        for host in hosts {
+            var request = URLRequest(url: URL(string: host.base + "/v1/users/me/balance")!)
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            do {
+                let data = try await load(request)
+                guard let limits = UsageParsers.kimiBalance(data, currency: host.currency) else {
+                    throw UsageFailure(text: "сервис ответил в неизвестном формате")
+                }
+                return limits
+            } catch let failure as UsageFailure {
+                lastFailure = failure
+                if failure.code == 401 || failure.code == 403 { authFailures += 1 }
+            }
+        }
+        if authFailures == hosts.count {
+            throw UsageFailure(text: "ключ не подошёл ни к platform.kimi.ai, ни к platform.kimi.com")
+        }
+        throw lastFailure ?? UsageFailure(text: "нет связи с сервисом")
+    }
+
+    /// Кредиты OpenRouter: обычный ключ для запросов не подойдёт, нужен management key.
+    static func openRouter(key: String) async throws -> [UsageLimit] {
+        var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/credits")!)
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        let data: Data
+        do {
+            data = try await load(request)
+        } catch let failure as UsageFailure where failure.code == 403 {
+            throw UsageFailure(text: "OpenRouter принимает только management key — ключ для запросов не подойдёт")
+        }
+        guard let limits = UsageParsers.openRouterCredits(data) else {
             throw UsageFailure(text: "сервис ответил в неизвестном формате")
         }
         return limits
@@ -264,7 +311,7 @@ final class SubsModel {
                     switch sub.kind {
                     case .claudeCode:
                         result = try await UsageFetcher.claude()
-                    case .anthropicAPI, .openAIAPI, .deepSeek:
+                    case .anthropicAPI, .openAIAPI, .deepSeek, .kimi, .openRouter:
                         guard let key = Keychain.get(account: sub.id.uuidString) else {
                             throw UsageFailure(text: "ключ не найден в связке ключей — добавьте подписку заново")
                         }
@@ -273,8 +320,14 @@ final class SubsModel {
                             result = try await UsageFetcher.anthropic(key: key, limit: sub.monthlyLimit)
                         case .openAIAPI:
                             result = try await UsageFetcher.openAI(key: key, limit: sub.monthlyLimit)
-                        default:
+                        case .deepSeek:
                             result = try await UsageFetcher.deepSeek(key: key)
+                        case .kimi:
+                            result = try await UsageFetcher.kimi(key: key)
+                        case .openRouter:
+                            result = try await UsageFetcher.openRouter(key: key)
+                        case .manual, .claudeCode:
+                            continue
                         }
                     case .manual:
                         continue

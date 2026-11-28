@@ -12,6 +12,10 @@ public enum SubscriptionKind: String, Codable, Sendable, CaseIterable, Identifia
     case openAIAPI
     /// Баланс DeepSeek API (ключ).
     case deepSeek
+    /// Баланс Kimi (Moonshot) API.
+    case kimi
+    /// Остаток кредитов OpenRouter (management key).
+    case openRouter
 
     public var id: String { rawValue }
 
@@ -22,6 +26,8 @@ public enum SubscriptionKind: String, Codable, Sendable, CaseIterable, Identifia
         case .anthropicAPI: return "Anthropic API (ключ)"
         case .openAIAPI: return "OpenAI API (ключ)"
         case .deepSeek: return "DeepSeek API (ключ)"
+        case .kimi: return "Kimi API (ключ)"
+        case .openRouter: return "OpenRouter (management key)"
         }
     }
 
@@ -29,11 +35,17 @@ public enum SubscriptionKind: String, Codable, Sendable, CaseIterable, Identifia
         switch self {
         case .manual: return "вручную"
         case .claudeCode: return "вход Claude Code"
-        case .anthropicAPI, .openAIAPI, .deepSeek: return "ключ API"
+        case .anthropicAPI, .openAIAPI, .deepSeek, .kimi: return "ключ API"
+        case .openRouter: return "management key"
         }
     }
 
-    public var needsKey: Bool { self == .anthropicAPI || self == .openAIAPI || self == .deepSeek }
+    public var needsKey: Bool {
+        switch self {
+        case .anthropicAPI, .openAIAPI, .deepSeek, .kimi, .openRouter: return true
+        case .manual, .claudeCode: return false
+        }
+    }
 
     /// Месячный лимит расхода есть только у сервисов, которые отдают расход за месяц.
     public var supportsMonthlyLimit: Bool { self == .anthropicAPI || self == .openAIAPI }
@@ -206,6 +218,60 @@ public enum UsageParsers {
             ))
         }
         return limits
+    }
+
+    /// Ответ `GET /v1/users/me/balance` (Kimi): доступный, подарочный и денежный балансы.
+    /// Ключи platform.kimi.ai и platform.kimi.com независимы, валюта зависит от платформы.
+    public static func kimiBalance(_ data: Data, currency: String) -> [UsageLimit]? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let payload = root["data"] as? [String: Any],
+              let available = number(payload["available_balance"]) else { return nil }
+        let voucher = number(payload["voucher_balance"]) ?? 0
+        let cash = number(payload["cash_balance"]) ?? 0
+        var parts: [String] = []
+        if cash < 0 {
+            parts.append("долг " + MoneyFormat.amount(-cash))
+        } else if cash > 0, voucher > 0 {
+            // Если денег на счету ровно столько же, сколько всего, повторять их незачем.
+            parts.append("оплачено " + MoneyFormat.amount(cash))
+        }
+        if voucher > 0 { parts.append("бонусы " + MoneyFormat.amount(voucher)) }
+        var limits = [UsageLimit(
+            id: "balance",
+            title: "Баланс",
+            fraction: nil,
+            caption: parts.joined(separator: " · "),
+            value: MoneyFormat.amount(available) + " " + currency
+        )]
+        if available <= 0 {
+            limits.append(UsageLimit(
+                id: "state",
+                title: "Состояние",
+                fraction: nil,
+                caption: "баланса не хватает для запросов",
+                warning: true
+            ))
+        }
+        return limits
+    }
+
+    /// Ответ `GET /credits` (OpenRouter): сколько куплено и сколько израсходовано.
+    public static func openRouterCredits(_ data: Data) -> [UsageLimit]? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let payload = root["data"] as? [String: Any],
+              let total = number(payload["total_credits"]),
+              let used = number(payload["total_usage"]) else { return nil }
+        guard total > 0 else {
+            return [UsageLimit(
+                title: "Кредиты", fraction: nil, caption: "", value: MoneyFormat.usd(0)
+            )]
+        }
+        let left = max(0, total - used)
+        return [UsageLimit(
+            title: "Израсходовано",
+            fraction: used / total,
+            caption: "осталось \(MoneyFormat.usd(left)) из \(MoneyFormat.usd(total))"
+        )]
     }
 
     /// Лимиты подписки Claude: окна `five_hour`, `seven_day` и подобные с полями
