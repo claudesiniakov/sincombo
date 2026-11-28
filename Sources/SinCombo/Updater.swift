@@ -166,6 +166,14 @@ final class Updater {
         return original as URL
     }()
 
+    /// Метка, которую приложение пишет после успешного старта. Скрипт замены ждёт её и только
+    /// тогда удаляет резервную копию; без метки — возвращает предыдущую версию.
+    static let launchMarkerURL: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        return LaunchMarker.url(in: base.appendingPathComponent("SinCombo", isDirectory: true))
+    }()
+
     /// Почему установка на месте невозможна; nil — можно устанавливать.
     var installBlocker: String? {
         let bundle = Self.installURL
@@ -362,12 +370,13 @@ final class Updater {
         return p.terminationStatus
     }
 
-    /// Скрипт ждёт выхода приложения (не дольше 30 с), меняет бандл с откатом при ошибке
-    /// и запускает новую версию. Весь вывод — в журнал обновлений.
+    /// Скрипт ждёт выхода приложения (не дольше 30 с), меняет бандл и запускает новую версию.
+    /// Резервную копию он удаляет, только когда новая версия подтвердила запуск меткой
+    /// (`LaunchMarker`); иначе возвращает прежнюю копию и запускает её. Весь вывод — в журнал.
     private func launchReplacement(newApp: URL, log: URL) throws {
         let script = """
         #!/bin/sh
-        PID="$1"; OLD="$2"; NEW="$3"; LOG="$4"
+        PID="$1"; OLD="$2"; NEW="$3"; LOG="$4"; MARKER="$5"
         exec >>"$LOG" 2>&1
         trap '' HUP
         echo "$(date '+%F %T') скрипт: жду выхода PID $PID"
@@ -379,26 +388,55 @@ final class Updater {
         done
         BACKUP="$OLD.sincombo-previous"
         rm -rf "$BACKUP"
-        if mv "$OLD" "$BACKUP"; then
-          if mv "$NEW" "$OLD" || ditto "$NEW" "$OLD"; then
-            rm -rf "$BACKUP"
-            xattr -dr com.apple.quarantine "$OLD" 2>/dev/null
-            echo "$(date '+%F %T') скрипт: новая версия установлена"
-          else
-            echo "$(date '+%F %T') скрипт: замена не удалась, возвращаю прежнюю версию"
-            rm -rf "$OLD"; mv "$BACKUP" "$OLD"
-          fi
-        else
+        if ! mv "$OLD" "$BACKUP"; then
           echo "$(date '+%F %T') скрипт: не удалось убрать старую версию"
+          exit 1
         fi
-        open "$OLD"
+        if mv "$NEW" "$OLD" || ditto "$NEW" "$OLD"; then
+          xattr -dr com.apple.quarantine "$OLD" 2>/dev/null
+          rm -f "$MARKER"
+          echo "$(date '+%F %T') скрипт: новая версия установлена, жду подтверждения запуска"
+          open "$OLD"
+        else
+          echo "$(date '+%F %T') скрипт: замена не удалась, возвращаю прежнюю версию"
+          rm -rf "$OLD"
+          mv "$BACKUP" "$OLD"
+          open "$OLD"
+          exit 1
+        fi
+        # Метка появляется через несколько секунд работы новой версии. Нет её за 45 с — откат.
+        n=0
+        while [ $n -lt 90 ]; do
+          if [ -f "$MARKER" ]; then
+            echo "$(date '+%F %T') скрипт: новая версия запустилась, резервную копию удаляю"
+            rm -rf "$BACKUP"
+            exit 0
+          fi
+          sleep 0.5
+          n=$((n+1))
+        done
+        echo "$(date '+%F %T') скрипт: новая версия не подтвердила запуск, возвращаю прежнюю"
+        pkill -x SinCombo 2>/dev/null
+        n=0
+        while pgrep -x SinCombo >/dev/null 2>&1 && [ $n -lt 25 ]; do
+          sleep 0.2
+          n=$((n+1))
+        done
+        rm -rf "$OLD"
+        if mv "$BACKUP" "$OLD"; then
+          xattr -dr com.apple.quarantine "$OLD" 2>/dev/null
+          open "$OLD"
+          echo "$(date '+%F %T') скрипт: откат выполнен"
+        else
+          echo "$(date '+%F %T') ОШИБКА: откат не удался, копия осталась в $BACKUP"
+        fi
         """
         let scriptURL = newApp.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("install.sh")
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
         p.arguments = [scriptURL.path, String(ProcessInfo.processInfo.processIdentifier),
-                       Self.installURL.path, newApp.path, log.path]
+                       Self.installURL.path, newApp.path, log.path, Self.launchMarkerURL.path]
         p.standardInput = FileHandle.nullDevice
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice

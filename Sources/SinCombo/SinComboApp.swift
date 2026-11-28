@@ -84,6 +84,19 @@ final class AppState {
                 try? await Task.sleep(for: .seconds(1))
             }
         }
+        // Подтверждение запуска для скрипта замены: без метки он вернёт предыдущую версию
+        // (см. Updater.launchReplacement). Задержка отсекает падения в первые секунды.
+        Task {
+            try? await Task.sleep(for: .seconds(8))
+            let written = LaunchMarker.write(
+                version: self.updater.currentVersionString,
+                pid: ProcessInfo.processInfo.processIdentifier,
+                to: Updater.launchMarkerURL
+            )
+            if !written {
+                UpdateLog.write("не удалось записать метку запуска \(Updater.launchMarkerURL.path)")
+            }
+        }
     }
 
     private func enabled(_ id: ModuleID) -> Bool { prefs.layout.isEnabled(id) }
