@@ -195,6 +195,17 @@ struct SettingsView: View {
                 Picker("Текст рядом со значком", selection: $prefs.barText) {
                     ForEach(BarText.allCases) { Text($0.title).tag($0) }
                 }
+                if prefs.barText == .nextEvent, app.calendar.access != .granted {
+                    HStack(spacing: 8) {
+                        Text(app.calendar.access == .unknown ? "Запрашиваем доступ к календарям…" : "Нет доступа к календарям")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        if app.calendar.access == .denied {
+                            Button("Открыть настройки…") { SystemSettings.privacyCalendars.open() }
+                        }
+                    }
+                }
                 Toggle("Значок VPN в строке меню", isOn: $prefs.barVPN)
                 Toggle("Значок аккумулятора в строке меню", isOn: $prefs.barBattery)
                 Toggle("Значок чашки, пока включено «Не засыпать»", isOn: $prefs.barAwake)

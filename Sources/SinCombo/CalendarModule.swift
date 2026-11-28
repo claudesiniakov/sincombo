@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import EventKit
 import SinComboCore
 
@@ -36,7 +37,8 @@ final class CalendarModel {
 
     @ObservationIgnored private let store = EKEventStore()
     @ObservationIgnored private var observing = false
-    @ObservationIgnored private var requested = false
+    @ObservationIgnored private var requesting = false
+    @ObservationIgnored private var lastRequest: Date?
 
     var calendar: Calendar { Calendar.autoupdatingCurrent }
 
@@ -62,20 +64,50 @@ final class CalendarModel {
         }
     }
 
-    /// Доступ запрашивается только когда события включены и панель открыта.
+    /// Доступ ещё не выдан и не запрещён — можно показать системный запрос.
+    var canRequestAccess: Bool { access == .unknown }
+
+    /// Доступ запрашивается, только когда события действительно нужны: открыта панель или
+    /// в строке меню выбран текст «Ближайшее событие».
     func activate(wantEvents: Bool) {
         start()
         dayChanged()
         guard wantEvents else { return }
-        if access == .unknown, !requested {
-            requested = true
-            Task {
-                _ = try? await store.requestFullAccessToEvents()
-                self.readAccess()
-                self.reload()
-            }
-        } else {
+        reload()
+        guard canRequestAccess else { return }
+        requestAccessIfPossible()
+    }
+
+    /// Перечитывает статус доступа: его могли выдать в «Системных настройках», пока
+    /// приложение работало.
+    func refreshAccess() {
+        let before = access
+        readAccess()
+        guard access != before else { return }
+        if access == .granted {
             reload()
+        } else if !events.isEmpty {
+            events = [:]
+        }
+    }
+
+    /// Показывает системный запрос. Повтор — не чаще раза в минуту: если приложение не было
+    /// активным, система могла не показать диалог, и запрос нужно повторить, а не считать
+    /// его отклонённым.
+    private func requestAccessIfPossible() {
+        guard !requesting else { return }
+        if let lastRequest, Date().timeIntervalSince(lastRequest) < 60 { return }
+        requesting = true
+        lastRequest = Date()
+        // Без активного приложения запрос может остаться без диалога.
+        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+        Task {
+            _ = try? await store.requestFullAccessToEvents()
+            self.requesting = false
+            self.reload()
+            if self.access == .unknown {
+                NSLog("SinCombo: календарь: запрос доступа не показан, повторим позже")
+            }
         }
     }
 

@@ -163,6 +163,13 @@ final class AppState {
             if needsCalendarEvents { calendar.activate(wantEvents: true) }
         }
 
+        // События нужны строке меню и когда блок «Календарь» выключен. Пока доступа нет,
+        // подхватываем выданный в «Системных настройках» и просим, если ещё не решено.
+        if needsCalendarEvents, calendar.access != .granted {
+            calendar.refreshAccess()
+            if calendar.canRequestAccess { calendar.activate(wantEvents: true) }
+        }
+
         let now = Date()
         let currentMinute = Int(now.timeIntervalSince1970 / 60)
         if minute != currentMinute {
@@ -209,6 +216,8 @@ final class AppState {
         case .weekdayDate:
             return Self.barWeekdayDate.string(from: calendar.today)
         case .nextEvent:
+            // Без доступа молчать нельзя: иначе «Нет событий» выглядит как пустой календарь.
+            guard calendar.access == .granted else { return "Нет доступа" }
             guard let event = calendar.nextEventToday else { return "Нет событий" }
             let title = event.title.count > 18 ? String(event.title.prefix(17)) + "…" : event.title
             return Self.barTime.string(from: event.start) + " " + title
