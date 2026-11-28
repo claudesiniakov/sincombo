@@ -201,19 +201,31 @@ final class SubscriptionTests: XCTestCase {
           {"currency":"USD","total_balance":"5.50","granted_balance":"0.00","topped_up_balance":"5.50"}]}
         """#
         let limits = try XCTUnwrap(UsageParsers.deepSeekBalance(Data(json.utf8)))
-        XCTAssertEqual(limits.map(\.title), ["Баланс, CNY", "Баланс, USD"])
+        XCTAssertEqual(limits.map(\.title), ["Баланс", "Баланс"])
+        XCTAssertEqual(limits.map(\.id), ["balance-CNY", "balance-USD"])
+        XCTAssertEqual(limits.map(\.value), ["110,00 CNY", "5,50 USD"])
         XCTAssertNil(limits[0].fraction)
-        XCTAssertEqual(limits[0].caption, "110,00 CNY · оплачено 100,00 · бонусы 10,00")
-        // Нулевые части не показываем: у USD нет бонусов.
-        XCTAssertEqual(limits[1].caption, "5,50 USD · оплачено 5,50")
+        XCTAssertEqual(limits[0].caption, "оплачено 100,00 · бонусы 10,00")
+        // Оплачено столько же, сколько всего: повторять число в подписи незачем.
+        XCTAssertEqual(limits[1].caption, "")
         XCTAssertNil(UsageParsers.deepSeekBalance(Data("{}".utf8)))
         XCTAssertNil(UsageParsers.deepSeekBalance(Data("не json".utf8)))
+    }
+
+    func testDeepSeekGrantedOnlyBalance() throws {
+        let json = #"{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"7.00","granted_balance":"7.00","topped_up_balance":"0.00"}]}"#
+        let limits = try XCTUnwrap(UsageParsers.deepSeekBalance(Data(json.utf8)))
+        XCTAssertEqual(limits[0].value, "7,00 CNY")
+        XCTAssertEqual(limits[0].caption, "бонусы 7,00")
     }
 
     func testDeepSeekUnavailable() throws {
         let json = #"{"is_available":false,"balance_infos":[{"currency":"CNY","total_balance":"0.00","granted_balance":"0.00","topped_up_balance":"0.00"}]}"#
         let limits = try XCTUnwrap(UsageParsers.deepSeekBalance(Data(json.utf8)))
-        XCTAssertEqual(limits.map(\.title), ["Баланс, CNY", "Состояние"])
+        XCTAssertEqual(limits.map(\.title), ["Баланс", "Состояние"])
+        XCTAssertEqual(limits[0].value, "0,00 CNY")
+        XCTAssertEqual(limits[0].caption, "")
+        XCTAssertTrue(limits[1].warning)
         XCTAssertEqual(limits[1].caption, "баланса не хватает для запросов")
     }
 }

@@ -73,17 +73,30 @@ public struct Subscription: Codable, Equatable, Sendable, Identifiable {
 
 /// Один лимит на карточке подписки.
 public struct UsageLimit: Equatable, Sendable, Identifiable {
+    public let id: String
     public let title: String
     /// Доля расхода 0…1; `nil` — известна только сумма.
     public let fraction: Double?
     public let caption: String
+    /// Крупное значение справа: остаток или расход, когда доли нет.
+    public let value: String?
+    /// Предупреждение: строка рисуется красным.
+    public let warning: Bool
 
-    public var id: String { title }
-
-    public init(title: String, fraction: Double?, caption: String) {
+    public init(
+        id: String? = nil,
+        title: String,
+        fraction: Double?,
+        caption: String,
+        value: String? = nil,
+        warning: Bool = false
+    ) {
+        self.id = id ?? title
         self.title = title
         self.fraction = fraction.map { min(1, max(0, $0)) }
         self.caption = caption
+        self.value = value
+        self.warning = warning
     }
 }
 
@@ -167,18 +180,30 @@ public enum UsageParsers {
         for info in infos {
             guard let total = number(info["total_balance"]) else { continue }
             let currency = (info["currency"] as? String)?.uppercased() ?? "CNY"
-            var caption = MoneyFormat.amount(total) + " " + currency
-            if let topped = number(info["topped_up_balance"]), topped > 0 {
-                caption += " · оплачено " + MoneyFormat.amount(topped)
-            }
-            if let granted = number(info["granted_balance"]), granted > 0 {
-                caption += " · бонусы " + MoneyFormat.amount(granted)
-            }
-            limits.append(UsageLimit(title: "Баланс, " + currency, fraction: nil, caption: caption))
+            let topped = number(info["topped_up_balance"]) ?? 0
+            let granted = number(info["granted_balance"]) ?? 0
+            // Итог стоит справа; в подписи — только то, что его дополняет, иначе выходит
+            // «16,35 USD · оплачено 16,35» — одно и то же число дважды.
+            var parts: [String] = []
+            if topped > 0, topped < total { parts.append("оплачено " + MoneyFormat.amount(topped)) }
+            if granted > 0 { parts.append("бонусы " + MoneyFormat.amount(granted)) }
+            limits.append(UsageLimit(
+                id: "balance-" + currency,
+                title: "Баланс",
+                fraction: nil,
+                caption: parts.joined(separator: " · "),
+                value: MoneyFormat.amount(total) + " " + currency
+            ))
         }
         guard !limits.isEmpty else { return nil }
         if root["is_available"] as? Bool == false {
-            limits.append(UsageLimit(title: "Состояние", fraction: nil, caption: "баланса не хватает для запросов"))
+            limits.append(UsageLimit(
+                id: "state",
+                title: "Состояние",
+                fraction: nil,
+                caption: "баланса не хватает для запросов",
+                warning: true
+            ))
         }
         return limits
     }

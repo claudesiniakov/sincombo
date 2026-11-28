@@ -96,7 +96,7 @@ enum UsageFetcher {
                 caption: "\(MoneyFormat.usd(usd)) из \(MoneyFormat.usd(limit))"
             )]
         }
-        return [UsageLimit(title: "Расход за месяц", fraction: nil, caption: MoneyFormat.usd(usd))]
+        return [UsageLimit(title: "Расход за месяц", fraction: nil, caption: "", value: MoneyFormat.usd(usd))]
     }
 
     /// Лимиты подписки Claude по входу Claude Code. Способ не документирован сервисом.
@@ -353,11 +353,19 @@ struct SubsModuleView: View {
                 Text(sub.kind.sourceLabel).font(.caption).foregroundStyle(.secondary)
             }
             ForEach(model.limits[sub.id] ?? []) { limit in
-                HStack {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    if limit.warning {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                     Text(limit.title)
-                    Spacer(minLength: 0)
+                        .foregroundStyle(limit.warning ? Color.red : Color.primary)
+                    Spacer(minLength: 8)
                     if let fraction = limit.fraction {
                         Text("\(Int((fraction * 100).rounded())) %").monospacedDigit().foregroundStyle(.secondary)
+                    } else if let value = limit.value {
+                        Text(value).monospacedDigit().foregroundStyle(.secondary)
                     }
                 }
                 .font(.callout)
@@ -366,7 +374,10 @@ struct SubsModuleView: View {
                         .accessibilityLabel("\(limit.title): \(Int((fraction * 100).rounded())) %")
                 }
                 if !limit.caption.isEmpty {
-                    Text(limit.caption).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    Text(limit.caption)
+                        .font(.caption)
+                        .foregroundStyle(limit.warning ? Color.red : Color.secondary)
+                        .monospacedDigit()
                 }
             }
             if sub.kind != .manual, model.limits[sub.id] == nil, model.errors[sub.id] == nil {
