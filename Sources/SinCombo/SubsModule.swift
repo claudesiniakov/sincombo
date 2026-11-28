@@ -6,30 +6,38 @@ import SinComboCore
 enum Keychain {
     private static let service = "com.claudesiniakov.sincombo.apikey"
 
-    /// - Returns: статус связки ключей; ошибку показываем в форме, а не теряем.
-    @discardableResult
-    static func set(_ secret: String, account: String) -> OSStatus {
-        delete(account: account)
-        let query: [String: Any] = [
+    private static func query(account: String) -> [String: Any] {
+        [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
-            kSecValueData as String: Data(secret.utf8),
         ]
-        return SecItemAdd(query as CFDictionary, nil)
+    }
+
+    /// - Returns: статус связки ключей; ошибку показываем в форме, а не теряем.
+    ///   Существующую запись заменяем только после того, как новая не легла: иначе сбой
+    ///   добавления оставил бы подписку вообще без ключа.
+    @discardableResult
+    static func set(_ secret: String, account: String) -> OSStatus {
+        var attributes = query(account: account)
+        attributes[kSecValueData as String] = Data(secret.utf8)
+        var status = SecItemAdd(attributes as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            delete(account: account)
+            status = SecItemAdd(attributes as CFDictionary, nil)
+        }
+        return status
     }
 
     static func get(account: String) -> String? {
         read(service: service, account: account).map { String(decoding: $0, as: UTF8.self) }
     }
 
-    static func delete(account: String) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(query as CFDictionary)
+    /// - Returns: `errSecSuccess`, если записи нет или она удалена; иначе статус ошибки.
+    @discardableResult
+    static func delete(account: String) -> OSStatus {
+        let status = SecItemDelete(query(account: account) as CFDictionary)
+        return status == errSecItemNotFound ? errSecSuccess : status
     }
 
     static func read(service: String, account: String?) -> Data? {
@@ -203,13 +211,18 @@ final class SubsModel {
 
     var hasRemote: Bool { subs.contains { $0.kind != .manual } }
 
-    /// - Returns: текст ошибки, если ключ не удалось сохранить; `nil` — подписка добавлена.
+    /// - Returns: текст ошибки, если подписку добавить нельзя; `nil` — добавлена.
+    ///   Подписка с ключом сохраняется, только когда ключ лёг в связку ключей.
     @discardableResult
     func add(_ sub: Subscription, key: String?) -> String? {
-        if sub.kind.needsKey, let key, !key.isEmpty {
-            let status = Keychain.set(key, account: sub.id.uuidString)
+        if sub.kind.needsKey {
+            let secret = key?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !secret.isEmpty else {
+                return "Для этой подписки нужен ключ API."
+            }
+            let status = Keychain.set(secret, account: sub.id.uuidString)
             guard status == errSecSuccess else {
-                return "Не удалось сохранить ключ в связке ключей (код \(status))."
+                return "Не удалось сохранить ключ в связке ключей (код \(status)). Подписка не добавлена."
             }
         }
         subs.append(sub)
@@ -218,12 +231,21 @@ final class SubsModel {
         return nil
     }
 
-    func remove(_ sub: Subscription) {
+    /// - Returns: текст ошибки, если ключ удалить не удалось; тогда подписка остаётся
+    ///   в списке — иначе в связке ключей осталась бы запись без владельца.
+    @discardableResult
+    func remove(_ sub: Subscription) -> String? {
+        if sub.kind.needsKey {
+            let status = Keychain.delete(account: sub.id.uuidString)
+            guard status == errSecSuccess else {
+                return "Не удалось удалить ключ из связки ключей (код \(status)). Подписка не удалена — попробуйте ещё раз."
+            }
+        }
         subs.removeAll { $0.id == sub.id }
         limits[sub.id] = nil
         errors[sub.id] = nil
-        if sub.kind.needsKey { Keychain.delete(account: sub.id.uuidString) }
         save()
+        return nil
     }
 
     func refreshIfDue() {

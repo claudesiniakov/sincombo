@@ -34,6 +34,7 @@ struct SettingsView: View {
     @Environment(AppState.self) private var app
     @State private var tab = SettingsWindow.tab
     @State private var adding = false
+    @State private var deleteError: String?
 
     var body: some View {
         TabView(selection: $tab) {
@@ -44,6 +45,15 @@ struct SettingsView: View {
         .frame(width: 480, height: 600)
         .sheet(isPresented: $adding) {
             AddSubscriptionView { adding = false }.environment(app)
+        }
+        // Ключ из связки ключей мог не удалиться: тогда подписка остаётся, и это надо сказать.
+        .alert("Подписка не удалена", isPresented: Binding(
+            get: { deleteError != nil },
+            set: { if !$0 { deleteError = nil } }
+        )) {
+            Button("Понятно", role: .cancel) { deleteError = nil }
+        } message: {
+            Text(deleteError ?? "")
         }
     }
 
@@ -153,7 +163,10 @@ struct SettingsView: View {
                         Text(sub.kind.title).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Удалить") { app.subs.remove(sub) }.buttonStyle(.borderless)
+                    Button("Удалить") {
+                        if let message = app.subs.remove(sub) { deleteError = message }
+                    }
+                    .buttonStyle(.borderless)
                 }
             }
             Button("Добавить подписку…") { adding = true }
